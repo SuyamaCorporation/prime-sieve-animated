@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>エラトステネスの篩 アニメーション</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  .num-cell {
+    transition: background-color 0.3s, opacity 0.3s;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 0.75rem; font-weight: bold; cursor: default;
+    border-radius: 4px;
+  }
+  .num-cell.active { background: #fbbf24; color: #1e1b4b; }
+  .num-cell.prime { background: #4f46e5; color: white; }
+  .num-cell.composite { background: #e5e7eb; color: #9ca3af; opacity: 0.4; }
+  .num-cell.current-mult { background: #ef4444; color: white; }
+  .num-cell.pending { background: #ddd6fe; color: #4c1d95; }
+</style>
+</head>
+<body class="bg-gray-900 min-h-screen text-white">
+<div class="max-w-3xl mx-auto px-4 py-8">
+  <header class="text-center mb-8">
+    <h1 class="text-3xl font-bold text-indigo-400">🔢 エラトステネスの篩</h1>
+    <p class="text-gray-400 mt-2">1〜200の素数をアニメーションで発見</p>
+  </header>
+
+  <!-- コントロール -->
+  <div class="bg-gray-800 rounded-2xl p-4 mb-6 flex flex-wrap items-center gap-4">
+    <button id="btn-start" onclick="startSieve()" class="px-5 py-2 bg-indigo-500 text-white rounded-xl hover:bg-indigo-600 font-medium transition-colors" aria-label="アニメーション開始">
+      ▶ 開始
+    </button>
+    <button id="btn-step" onclick="stepMode()" class="px-5 py-2 bg-yellow-500 text-gray-900 rounded-xl hover:bg-yellow-400 font-medium transition-colors" aria-label="ステップ実行">
+      ⏭ ステップ
+    </button>
+    <button onclick="resetSieve()" class="px-5 py-2 bg-gray-600 text-white rounded-xl hover:bg-gray-500 font-medium transition-colors" aria-label="リセット">
+      ↺ リセット
+    </button>
+    <div class="flex items-center gap-2">
+      <label class="text-sm text-gray-400" for="speed-slider">速度:</label>
+      <input id="speed-slider" type="range" min="1" max="5" value="3" class="w-24 accent-indigo-400" aria-label="アニメーション速度">
+      <span id="speed-label" class="text-sm text-gray-400">中</span>
+    </div>
+    <div id="status-text" class="text-sm text-indigo-300 ml-auto"></div>
+  </div>
+
+  <!-- 凡例 -->
+  <div class="flex flex-wrap gap-3 mb-4 text-xs">
+    <span class="flex items-center gap-1"><span class="w-4 h-4 rounded bg-yellow-400 inline-block"></span>処理中の素数</span>
+    <span class="flex items-center gap-1"><span class="w-4 h-4 rounded bg-indigo-500 inline-block"></span>確定素数</span>
+    <span class="flex items-center gap-1"><span class="w-4 h-4 rounded bg-red-500 inline-block"></span>消去中の倍数</span>
+    <span class="flex items-center gap-1"><span class="w-4 h-4 rounded bg-violet-300 inline-block"></span>未確定</span>
+    <span class="flex items-center gap-1"><span class="w-4 h-4 rounded bg-gray-300 opacity-40 inline-block"></span>合成数（消去済み）</span>
+  </div>
+
+  <!-- グリッド -->
+  <div id="sieve-grid" class="grid gap-1 mb-6" style="grid-template-columns: repeat(20, minmax(0, 1fr));"
+    role="grid" aria-label="エラトステネスの篩グリッド"></div>
+
+  <!-- 結果 -->
+  <div id="result-section" class="hidden bg-gray-800 rounded-2xl p-6">
+    <h2 class="text-lg font-bold text-indigo-400 mb-3">発見した素数</h2>
+    <div id="prime-count" class="text-2xl font-bold text-yellow-400 mb-3"></div>
+    <div id="prime-list" class="flex flex-wrap gap-2"></div>
+  </div>
+</div>
+
+<script>
+const N = 200;
+let cells = [];
+let isComposite = new Array(N + 1).fill(false);
+let animating = false;
+let stepNext = null;
+let intervalId = null;
+
+const speedMap = [600, 350, 180, 80, 30];
+const speedLabels = ["遅", "やや遅", "中", "速", "最速"];
+
+document.getElementById("speed-slider").addEventListener("input", function() {
+  document.getElementById("speed-label").textContent = speedLabels[this.value - 1];
+});
+
+function buildGrid() {
+  const grid = document.getElementById("sieve-grid");
+  grid.innerHTML = "";
+  cells = [];
+  isComposite = new Array(N + 1).fill(false);
+  for (let i = 1; i <= N; i++) {
+    const el = document.createElement("div");
+    el.className = "num-cell " + (i === 1 ? "composite" : "pending");
+    el.textContent = i;
+    el.setAttribute("role", "gridcell");
+    el.setAttribute("aria-label", `${i}`);
+    grid.appendChild(el);
+    cells.push(el);
+  }
+  isComposite[1] = true;
+  document.getElementById("result-section").classList.add("hidden");
+  document.getElementById("status-text").textContent = "";
+}
+
+function getDelay() {
+  const v = parseInt(document.getElementById("speed-slider").value) - 1;
+  return speedMap[v];
+}
+
+function setClass(i, cls) {
+  if (i >= 1 && i <= N) cells[i-1].className = "num-cell " + cls;
+}
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+async function startSieve() {
+  if (animating) return;
+  animating = true;
+  document.getElementById("btn-start").disabled = true;
+  document.getElementById("btn-step").disabled = true;
+  isComposite[1] = true;
+  setClass(1, "composite");
+
+  for (let p = 2; p <= N; p++) {
+    if (!isComposite[p]) {
+      setClass(p, "active");
+      document.getElementById("status-text").textContent = `現在の素数: ${p}`;
+      await sleep(getDelay());
+      for (let m = p * p; m <= N; m += p) {
+        if (!isComposite[m]) {
+          isComposite[m] = true;
+          setClass(m, "current-mult");
+          await sleep(getDelay() / 3);
+          setClass(m, "composite");
+        }
+      }
+      setClass(p, "prime");
+    }
+    if (!animating) return;
+  }
+  showResults();
+  animating = false;
+  document.getElementById("btn-start").disabled = false;
+}
+
+// Step mode
+let stepP = 2;
+let stepM = -1;
+
+function stepMode() {
+  if (animating) return;
+  if (stepP > N) { showResults(); return; }
+  document.getElementById("btn-step").disabled = true;
+
+  if (!isComposite[stepP]) {
+    if (stepM === -1) {
+      // Start this prime
+      setClass(stepP, "active");
+      document.getElementById("status-text").textContent = `素数 ${stepP} の倍数を消去中...`;
+      stepM = stepP * stepP;
+    }
+    // Mark one multiple
+    while (stepM <= N) {
+      if (!isComposite[stepM]) {
+        isComposite[stepM] = true;
+        setClass(stepM, "composite");
+        stepM += stepP;
+        document.getElementById("btn-step").disabled = false;
+        return;
+      }
+      stepM += stepP;
+    }
+    // Done with this prime
+    setClass(stepP, "prime");
+    stepM = -1;
+  }
+  stepP++;
+  document.getElementById("btn-step").disabled = false;
+}
+
+function showResults() {
+  const primes = [];
+  for (let i = 2; i <= N; i++) if (!isComposite[i]) primes.push(i);
+  document.getElementById("result-section").classList.remove("hidden");
+  document.getElementById("prime-count").textContent = `1〜${N}の素数: ${primes.length}個`;
+  document.getElementById("prime-list").innerHTML = primes.map(p =>
+    `<span class="bg-indigo-500 text-white px-2 py-0.5 rounded text-sm font-mono">${p}</span>`
+  ).join("");
+  document.getElementById("status-text").textContent = `完了！ ${primes.length}個の素数を発見`;
+}
+
+function resetSieve() {
+  animating = false;
+  stepP = 2; stepM = -1;
+  document.getElementById("btn-start").disabled = false;
+  document.getElementById("btn-step").disabled = false;
+  buildGrid();
+}
+
+buildGrid();
+</script>
+</body>
+</html>
